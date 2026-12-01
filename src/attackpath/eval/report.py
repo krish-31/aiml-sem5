@@ -52,6 +52,9 @@ def write_results_md(out_dir: str | Path) -> Path:
         "the seeds agree to 3 decimals: deterministic models only vary in the sampled negatives.",
         "Protocol: `src/attackpath/eval/protocol.py`; metric definitions: `src/attackpath/eval/harness.py`.",
         "The GNN rows use the existing checkpoint (not retrained; Stage 2).",
+        "ECE is biased upward on small samples (about 13 forecasts per bin here), and resampling adds to",
+        "that, so its bootstrap CI can sit above the point estimate. Treat ECE gaps under ~0.1 as noise;",
+        "Brier and NLL are the steadier calibration metrics at this size.",
         "",
     ]
     names = list(DATASETS) + sorted(p.name for p in runs.glob("*") if p.is_dir() and p.name not in DATASETS) \
