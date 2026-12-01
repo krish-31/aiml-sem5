@@ -56,10 +56,10 @@ class GNNScorer(Scorer):
 class TGNNModel(HarnessModel):
     deterministic = True
 
-    def __init__(self, checkpoint: str | Path = DEFAULT_CHECKPOINT, calibrated: bool = True):
+    def __init__(self, checkpoint: str | Path = DEFAULT_CHECKPOINT, calibrated: bool = True, name: str | None = None):
         self.checkpoint = Path(checkpoint)
         self.calibrated = calibrated
-        self.name = "tgnn" if calibrated else "tgnn_uncalibrated"
+        self.name = name or ("tgnn" if calibrated else "tgnn_uncalibrated")
         self.model: TemporalGNN | None = None
 
     def prepare(self) -> None:
@@ -79,5 +79,6 @@ class TGNNModel(HarnessModel):
 
     def describe(self) -> dict:
         self._load()
-        return {"name": self.name, "type": "temporal GNN (GAT + GRU)", "checkpoint": str(self.checkpoint),
+        return {"name": self.name, "type": getattr(self.model, "ARCH", "tgnn"), "config": self.model.config,
+                "checkpoint": str(self.checkpoint),
                 "hop_temperature": self.temperature, "context": self.context, "retrained": False}

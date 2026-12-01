@@ -261,3 +261,20 @@ def bootstrap_means(columns: dict[str, np.ndarray], n_boot: int = 1000, seed: in
     for name, fn in (extra or {}).items():
         out[name] = [float(x) for x in np.percentile([fn(d) for d in draws], q)]
     return out
+
+
+def paired_bootstrap(a: np.ndarray, b: np.ndarray, n_boot: int = 10000, seed: int = 0, alpha: float = 0.05) -> dict:
+    """Paired bootstrap of mean(a - b) over matched events (e.g. per-hop reciprocal ranks of two
+    models on the same attack hops). Returns the mean difference, its percentile CI and a two-sided
+    p-value from the centred bootstrap (H0: mean difference = 0)."""
+    d = np.asarray(a, float) - np.asarray(b, float)
+    n = len(d)
+    if n == 0:
+        return {"diff": float("nan"), "ci95": [float("nan")] * 2, "p": float("nan"), "n": 0}
+    rng = np.random.default_rng(seed)
+    means = d[rng.integers(0, n, (n_boot, n))].mean(1)
+    obs = float(d.mean())
+    centred = means - obs
+    p = float((np.abs(centred) >= abs(obs) - 1e-15).mean()) if obs != 0 else 1.0
+    q = [100 * alpha / 2, 100 * (1 - alpha / 2)]
+    return {"diff": obs, "ci95": [float(x) for x in np.percentile(means, q)], "p": p, "n": n}

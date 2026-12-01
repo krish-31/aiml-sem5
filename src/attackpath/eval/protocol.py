@@ -4,6 +4,7 @@ Datasets plug in through one interface (`Dataset`):
 
     synthetic        data/processed/synthetic.pt         300 networks, 7 days, hourly snapshots
     synthetic_india  data/processed/synthetic_india.pt   the same networks renamed (data/india.py)
+    synthetic_shift  data/processed/synthetic_shift.pt   independent held-out networks, shifted settings
     lanl             $LATERALIS_DATA/processed/lanl.pt   config only: auth data not downloaded
     lab              $LATERALIS_DATA/processed/lab.pt    config only: produced in Stages 4-5
 
@@ -126,9 +127,16 @@ class SyntheticDataset(Dataset):
     """Many small networks: network split for the learned model + time split inside each network."""
 
     def __init__(self, name: str, path: str | Path, description: str, train_hours: float = 48.0,
-                 val_frac: float = 0.05, mask_frac: float = 0.05):
+                 val_frac: float = 0.05, mask_frac: float = 0.05, test_all: bool = False, note: str = ""):
         self.name, self.path, self.description = name, Path(path), description
         self.train_hours, self.val_frac, self.mask_frac = train_hours, val_frac, mask_frac
+        self.test_all = test_all  # every network is a test network (never trained on)
+        self.note = note
+
+    def with_path(self, path: str | Path) -> "SyntheticDataset":
+        """Same dataset and protocol, different graph file (e.g. another snapshot size)."""
+        return SyntheticDataset(self.name, path, self.description, self.train_hours, self.val_frac,
+                                self.mask_frac, self.test_all, self.note)
 
     def available(self) -> tuple[bool, str]:
         if self.path.exists():
@@ -139,7 +147,10 @@ class SyntheticDataset(Dataset):
         return load_graphs(self.path)
 
     def split(self, graphs: list[TemporalGraph], seed: int = 0) -> Split:
-        tr, va, te = split_graphs(graphs, seed=0)  # fixed: the checkpoint was trained on this split
+        if self.test_all:
+            tr, va, te = [], [], list(graphs)
+        else:
+            tr, va, te = split_graphs(graphs, seed=0)  # fixed: the checkpoints were trained on this split
         g0 = graphs[0]
         train_end = int(self.train_hours * HOUR) // g0.window
         if any(g.num_windows != g0.num_windows or g.window != g0.window for g in graphs):
@@ -156,7 +167,8 @@ class SyntheticDataset(Dataset):
             test_windows=tew,
             val_masked={g.graph_id: mask_edges(g, trw, self.mask_frac, seed) for g in graphs},
             description=(
-                f"networks 70/15/15 (split_graphs seed 0); per network: train windows {trw.start}-{trw.stop - 1}, "
+                ("all networks are test networks (never trained on)" if self.test_all
+                 else "networks 70/15/15 (split_graphs seed 0)") + "; per network: train windows {trw.start}-{trw.stop - 1}, "
                 f"val windows {vaw.start}-{vaw.stop - 1} + {self.mask_frac:.0%} masked train edges, "
                 f"test windows {tew.start}-{tew.stop - 1}; scored on test networks only"
             ),
@@ -192,6 +204,13 @@ DATASETS: dict[str, Dataset] = {
     "synthetic_india": SyntheticDataset(
         "synthetic_india", ROOT / "data" / "processed" / "synthetic_india.pt",
         "The synthetic networks renamed as an Indian enterprise (data/india.py); same structure and split",
+        note="relabelled copy of synthetic: identical structure, so not independent evidence",
+    ),
+    "synthetic_shift": SyntheticDataset(
+        "synthetic_shift", ROOT / "data" / "processed" / "synthetic_shift.pt",
+        "Independent held-out networks: other generator seed and shifted settings (eval/stage2.py SHIFT_CONFIG)",
+        test_all=True,
+        note="independent: never trained on; larger networks, longer attacks, more background traffic",
     ),
     "lanl": UnavailableDataset(
         "lanl", "lanl.pt", "LANL 2015 authentication events (Phase 1 pipeline)",

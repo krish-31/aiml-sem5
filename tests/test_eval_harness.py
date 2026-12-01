@@ -158,7 +158,10 @@ def test_baselines_on_tiny_graph():
 
 def test_evaluate_tiny_graph_end_to_end():
     r = evaluate(get_model("frequency"), [tiny_graph()], tiny_split(), seeds=[0, 1], n_boot=50)
-    assert r["counts"] == {"detection_items": 2, "attack_items": 1, "hops": 1}
+    c = r["counts"]
+    assert (c["detection_items"], c["attack_items"], c["hops"]) == (2, 1, 1)
+    assert (c["later_from_window"], c["later_hops"]) == (4, 0)  # test windows 3-4: last third starts at 4
+    assert r["per_hop"]["keys"] == [[0, 2]] and r["per_hop"]["rr"] == [pytest.approx(1 / 3)]
     m = r["metrics"]
     assert m["ap"]["mean"] == pytest.approx(1.0)  # unseen C0->C4 is more suspicious than C0->C1
     assert m["hits@1"]["mean"] == 0 and m["hits@5"]["mean"] == 1  # C4 never contacted: ranked last of 3

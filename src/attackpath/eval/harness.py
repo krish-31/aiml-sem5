@@ -42,7 +42,10 @@ DETECTION_KS = (10, 100)
 DETECTION_KEYS = ["ap", "auc", "fpr@tpr0.9", "fpr@tpr0.99", "p@10", "p@100", "p@n_attack"]
 FORECAST_KEYS = ["hits@1", "hits@5", "hits@10", "mrr", "mrr_hist", "mrr_rand", "lead_mean", "lead_ge1"]
 CALIBRATION_KEYS = ["ece", "brier", "nll"]
-ALL_KEYS = DETECTION_KEYS + FORECAST_KEYS + CALIBRATION_KEYS
+# calibration on the later period: hops predicted in the last third of the test window
+LATER_FRACTION = 1 / 3
+LATER_KEYS = ["later_ece", "later_brier", "later_nll"]
+ALL_KEYS = DETECTION_KEYS + FORECAST_KEYS + CALIBRATION_KEYS + LATER_KEYS
 
 
 @dataclass
@@ -55,6 +58,7 @@ class HopOutput:
     probs: np.ndarray
     past_dst: np.ndarray  # bool [Nc]: machines u connected to in windows <= prediction window
     lead: int
+    window: int = 0  # prediction window
 
 
 @dataclass
@@ -108,7 +112,7 @@ def replay(model: HarnessModel, g: TemporalGraph, split: Split, seed: int) -> Gr
             greater, equal = M.rank_position(p, v, cand)
             in_top[i][t] = M.expected_hits(greater, equal, LEAD_TOP_K) >= 0.5
             if t == pred:
-                out.hops.append(HopOutput(g.graph_id, k, u, v, list(earlier), p, past[u].copy(), 0))
+                out.hops.append(HopOutput(g.graph_id, k, u, v, list(earlier), p, past[u].copy(), 0, pred))
     for i, h in enumerate(hops):
         lead = 0
         for t in reversed(h[5]):
@@ -156,10 +160,18 @@ def hop_records(hops: list[HopOutput], seed: int) -> dict[str, np.ndarray]:
         cols["nll"].append(float(-np.log(max(p[v], 1e-12))))
         cols["conf"].append(float(p[cand].max()))
         cols["correct"].append(h1)
+        cols.setdefault("window", []).append(h.window)
+    cols.setdefault("window", [])
     return {k: np.asarray(x, float) for k, x in cols.items()}
 
 
-def summarize(outputs: list[GraphOutput], seed: int, n_boot: int = 1000, with_ci: bool = True) -> dict:
+def later_start(split: Split) -> int:
+    w = split.test_windows
+    return w.start + int(round((1 - LATER_FRACTION) * len(w)))
+
+
+def summarize(outputs: list[GraphOutput], seed: int, n_boot: int = 1000, with_ci: bool = True,
+              later_from: int | None = None) -> dict:
     scores = np.concatenate([o.det_scores for o in outputs])
     labels = np.concatenate([o.det_labels for o in outputs]).astype(bool)
     hops = [h for o in outputs for h in o.hops]
@@ -169,42 +181,64 @@ def summarize(outputs: list[GraphOutput], seed: int, n_boot: int = 1000, with_ci
     for k in FORECAST_KEYS + ["brier", "nll"]:
         values[k] = float(rec[k].mean()) if len(rec[k]) else float("nan")
     values["ece"] = M.ece_equal_mass(rec["conf"], rec["correct"])
+    late = rec["window"] >= later_from if later_from is not None else np.zeros(len(hops), bool)
+    nan = float("nan")
+    values["later_ece"] = M.ece_equal_mass(rec["conf"][late], rec["correct"][late]) if late.any() else nan
+    values["later_brier"] = float(rec["brier"][late].mean()) if late.any() else nan
+    values["later_nll"] = float(rec["nll"][late].mean()) if late.any() else nan
 
     res = {
         "values": values,
-        "counts": {"detection_items": int(len(scores)), "attack_items": int(labels.sum()), "hops": len(hops)},
+        "counts": {"detection_items": int(len(scores)), "attack_items": int(labels.sum()), "hops": len(hops),
+                   "later_hops": int(late.sum()), "later_from_window": later_from},
+        "per_hop": {"keys": [[h.graph_id, h.step] for h in hops], "rr": rec["mrr"].tolist(),
+                    "hits1": rec["hits@1"].tolist()},
     }
     if with_ci:
         ci = M.bootstrap_detection(scores, labels, n_boot, seed)
         means = {k: rec[k] for k in FORECAST_KEYS + ["brier", "nll"]}
         ci.update(M.bootstrap_means(means, n_boot, seed,
                                     extra={"ece": lambda d: M.ece_equal_mass(rec["conf"][d], rec["correct"][d])}))
+        if late.sum() > 1:
+            li = np.flatnonzero(late)
+            ci.update({f"later_{k}": v for k, v in M.bootstrap_means(
+                {"brier": rec["brier"][li], "nll": rec["nll"][li]}, n_boot, seed,
+                extra={"ece": lambda d: M.ece_equal_mass(rec["conf"][li][d], rec["correct"][li][d])}).items()})
         res["ci95"] = ci
         res["reliability"] = M.reliability_bins(rec["conf"], rec["correct"])
     return res
 
 
 def evaluate(model: HarnessModel, graphs: list[TemporalGraph], split: Split, seeds: list[int],
-             n_boot: int = 1000, verbose: bool = False) -> dict:
-    """Run `model` on the split's test networks for every seed and aggregate."""
+             n_boot: int = 1000, verbose: bool = False, model_for_seed=None) -> dict:
+    """Run `model` on the split's test networks for every seed and aggregate.
+
+    model_for_seed(seed) -> HarnessModel gives a different (retrained) model per seed; the
+    seed spread then reflects retraining, not only sampling."""
     say = print if verbose else (lambda *a, **k: None)
-    model.prepare()
     test_ids = set(split.test_graphs)
     test = [g for g in graphs if g.graph_id in test_ids]
     per_seed, outputs = [], None
     for i, seed in enumerate(seeds):
-        if outputs is None or not model.deterministic:
-            outputs = [replay(model, g, split, seed) for g in test]
-            say(f"  {model.name}: replayed {len(test)} test networks (seed {seed})")
-        per_seed.append(summarize(outputs, seed, n_boot, with_ci=i == 0))
+        m = model_for_seed(seed) if model_for_seed else model
+        if outputs is None or not m.deterministic or model_for_seed:
+            m.prepare()
+            outputs = [replay(m, g, split, seed) for g in test]
+            say(f"  {m.name}: replayed {len(test)} test networks (seed {seed})")
+        per_seed.append(summarize(outputs, seed, n_boot, with_ci=i == 0, later_from=later_start(split)))
     agg = {}
     for k in ALL_KEYS:
         xs = np.array([s["values"][k] for s in per_seed], float)
         agg[k] = {"mean": float(np.nanmean(xs)), "std": float(np.nanstd(xs)) if len(xs) > 1 else 0.0,
                   "ci95": per_seed[0].get("ci95", {}).get(k)}
+    keys = per_seed[0]["per_hop"]["keys"]
     return {
         "metrics": agg,
         "per_seed": [{"seed": s, **r["values"]} for s, r in zip(seeds, per_seed)],
         "counts": per_seed[0]["counts"],
         "reliability": per_seed[0].get("reliability", []),
+        # per attack hop, averaged over seeds: for paired comparisons between models
+        "per_hop": {"keys": keys,
+                    "rr": np.mean([r["per_hop"]["rr"] for r in per_seed], axis=0).tolist(),
+                    "hits1": np.mean([r["per_hop"]["hits1"] for r in per_seed], axis=0).tolist()},
     }
