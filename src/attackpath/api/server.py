@@ -36,9 +36,11 @@ from attackpath.report import build_report, report_filename
 
 ROOT = Path(__file__).resolve().parents[3]
 MODEL = Path(os.environ.get("ATTACKPATH_MODEL", ROOT / "checkpoints" / "tgnn.pt"))
-GRAPHS = ROOT / "data" / "processed" / "synthetic.pt"
-NODES = ROOT / "data" / "synthetic" / "nodes.parquet"
-EVENTS = ROOT / "data" / "synthetic" / "events.parquet"
+# dataset profile: "synthetic_india" (default, renamed synthetic data) or "synthetic" (original C12/U7 names)
+PROFILE = os.environ.get("ATTACKPATH_DATA", "synthetic_india")
+GRAPHS = ROOT / "data" / "processed" / f"{PROFILE}.pt"
+NODES = ROOT / "data" / PROFILE / "nodes.parquet"
+EVENTS = ROOT / "data" / PROFILE / "events.parquet"
 EVAL = ROOT / "results" / "eval_synthetic.json"
 WEB = ROOT / "web" / "dist"  # React build: cd web && npm install && npm run build
 DEMO_NETWORK = int(os.environ.get("ATTACKPATH_DEMO_NETWORK", 62))
