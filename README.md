@@ -79,4 +79,4 @@ See [DEMO.md](DEMO.md) for a walkthrough script and **[docs/Lateralis_Manual.pdf
 
 Why these and not CICIDS2017 or UNSW-NB15: see [the research report](docs/research/reports/Lateralis%20platform%20research.md).
 Data files are not committed. The synthetic data currently goes in `data/` (git-ignored); real
-datasets will live in `C:\lateralis-data`, outside the repo (see [ROADMAP.md](ROADMAP.md), Phase 1).
+datasets live in `~/lateralis-data` (Windows: `C:\lateralis-data`), outside the repo (see [ROADMAP.md](ROADMAP.md), Phase 1).

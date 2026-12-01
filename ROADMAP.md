@@ -9,6 +9,10 @@ The evidence behind every choice is in the
 [platform research report](docs/research/reports/Lateralis%20platform%20research.md); confirmed
 choices are logged in [DECISIONS.md](docs/research/DECISIONS.md).
 
+**How the rest gets built:** [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) adapts this roadmap to the real constraints
+(8 GB Apple Silicon Mac, no LANL auth data, no OpTC). Where they differ, the build plan wins; changed
+phases below are marked *Changed (build plan)*.
+
 ## Principles
 
 1. **Evaluation before features.** The real-data pipeline and the evaluation protocol come
@@ -40,6 +44,9 @@ choices are logged in [DECISIONS.md](docs/research/DECISIONS.md).
 
 P6 and P7 can run in parallel with P3 to P5. P8 can start once P3 has a trained model.
 
+*Changed (build plan):* P4 is deferred, P3 runs on synthetic data for now, and the lab (P6–P7) is
+the main real-data source, so it moves up in priority.
+
 ---
 
 ## Phase 0: Synthetic prototype ✅ (done)
@@ -61,17 +68,22 @@ The synthetic generator stays as a fast smoke test for every later stage.
 
 ## Phase 1: Real-data pipeline
 
-**Goal:** stream the LANL 2015 dataset into a common event format on a 16 GB laptop.
+**Goal:** stream the LANL 2015 dataset into a common event format on an 8 GB laptop.
 
-- **Data location.** All datasets live in `C:\lateralis-data` (outside OneDrive). Code reads the
-  path from the `LATERALIS_DATA` environment variable; nothing large goes in the repo.
+**Status (build plan):** code done and tested on fixtures (schema, streaming loader, 60/30/15-min
+snapshots, stats). The real LANL run is **deferred**: only `redteam.txt.gz` is present (749
+events, days 1–29); `auth.txt.gz` (7.2 GB) was too slow to download. The code can run later unchanged.
+
+- **Data location.** All datasets live in `~/lateralis-data` on macOS (Windows alternative:
+  `C:\lateralis-data`, outside OneDrive). Code reads the path from the `LATERALIS_DATA`
+  environment variable; nothing large goes in the repo.
   ```
-  C:\lateralis-data\
-    raw\lanl\        auth, proc, flows, dns, redteam (.txt.gz, as downloaded)
-    raw\optc\        FLOW-START subset only (Phase 4)
-    processed\       day-partitioned Parquet
-    snapshots\       aggregated graph snapshots
-    lab\             telemetry from the Docker lab (Phase 6+)
+  ~/lateralis-data/
+    raw/lanl/        auth, proc, flows, dns, redteam (.txt.gz, as downloaded)
+    raw/optc/        FLOW-START subset only (Phase 4, deferred)
+    processed/       day-partitioned Parquet
+    snapshots/       aggregated graph snapshots
+    lab/             telemetry from the Docker lab (Phase 6+)
   ```
 - **Common event schema** (`data/schema.py`): a slim subset of OCSF Authentication (3002) and
   Network Activity (4001). LANL, OpTC, lab telemetry and customer logs all map onto it.
@@ -91,7 +103,7 @@ The synthetic generator stays as a fast smoke test for every later stage.
   peak RAM per stage.
 
 **Done when:** `python -m attackpath.data.lanl` turns the raw files into Parquet and snapshots
-within 16 GB RAM, the counts are logged in `results/data_stats_lanl.json`, and tests cover the
+within 8 GB RAM, the counts are logged in `results/data_stats_lanl.json`, and tests cover the
 parsers on small fixtures.
 
 ---
@@ -129,6 +141,9 @@ tasks' metrics with CIs, and all heuristic baselines have results in `results/`.
 
 **Goal:** retrain the temporal GNN on real data and compare it fairly.
 
+*Changed (build plan):* reduced. Runs on the synthetic datasets now (then lab data in Phase 7),
+with only learned baselines that fit on CPU/MPS in 8 GB; the LANL run waits for the auth data.
+
 - Scale the graph builder to aggregated LANL snapshots (heterogeneous user + computer graph;
   flows, proc and dns as extra edge types and node features).
 - Train on free Colab (T4), checkpointing across sessions. Track runs locally (or W&B free).
@@ -148,6 +163,9 @@ covers Lateralis, all baselines and the ablations, with CIs.
 ## Phase 4: DARPA OpTC (cross-environment check)
 
 **Goal:** test whether the results hold in a second, different environment.
+
+*Changed (build plan):* **deferred**, not part of this build (~1 TB of data is impractical on
+this machine). No OpTC numbers will be reported.
 
 - Download only the evaluation-day files needed; never the full ~1 TB.
 - Reuse Larroche's open preprocessing and labels (`cl-anssi/LMDEval`): internal FLOW-START
@@ -172,6 +190,7 @@ covers Lateralis, all baselines and the ablations, with CIs.
 - Optional later: BloodHound CE edges (AdminTo, HasSession, MemberOf) as static features.
 
 **Done when:** path and defense metrics are in the results table for LANL and the lab.
+*Changed (build plan):* synthetic data and the lab for now; LANL when its auth data is available.
 
 ---
 
@@ -179,20 +198,23 @@ covers Lateralis, all baselines and the ablations, with CIs.
 
 **Goal:** a small fake company in Docker that produces real telemetry from emulated attacks.
 
+*Changed (build plan):* the lab is now the **main** real-data source. Arm64 images only, a
+measured budget of at most 3.5 GB RAM, and scripted attack chains instead of Caldera.
+
 - Compose profile `lab`:
   - `dc1`: Samba 4 AD domain controller with JSON audit logging (`auth_json_audit:3`)
   - two domain-joined Debian workstations with sshd
   - a Samba file server, a vulnerable web app, a database with reused credentials
-  - attacker container (impacket, NetExec) and Caldera (`ghcr.io/apache/caldera`, Sandcat agents)
+  - attacker container (impacket, NetExec) running a scripted attack chain (Caldera dropped: too heavy for 8 GB)
   - Zeek sensor on the lab network (kerberos, ntlm, smb, dce_rpc, ssh logs)
-  - Vector normalizing everything into the Phase 1 schema, written to `C:\lateralis-data\lab`
+  - Vector normalizing everything into the Phase 1 schema, written to `~/lateralis-data/lab`
 - Attack chain: password spray → SSH with valid accounts (T1078, T1021.004) → Kerberoasting
   (T1558.003) → SMB to file server (T1021.002) → DCSync (T1003.006) → pass-the-hash/ticket
   (T1550.002/.003).
-- Ground truth exported from Caldera operation reports.
-- Measure real RAM with `docker stats` (research estimate 4–6 GB, unverified).
+- Ground truth (time, technique, src, dst) written as JSON by the attack script.
+- Measure real RAM with `docker stats` (budget 3.5 GB; research estimate 4–6 GB, unverified).
 - Validate the event mix early: Samba does not produce Windows 4648, 4672 or the 4768/4769
-  split. Present it as a "Linux/Samba AD lab"; LANL stays the Windows-native evaluation.
+  split. Present it as a "Linux/Samba AD lab"; LANL stays the Windows-native evaluation once its auth data is available.
 
 **Done when:** `docker compose --profile lab up` runs the full attack chain end to end and the
 telemetry plus ground truth land in the common schema.
@@ -203,7 +225,7 @@ telemetry plus ground truth land in the common schema.
 
 **Goal:** multi-campaign ground truth for the GNN and a benchmark for the agents, from the same runs.
 
-- Run 10–20 Caldera / Atomic Red Team adversary profiles across 3–4 lab topologies, varying
+- Run 10–20 parameterised runs of the scripted attack chain (Caldera dropped) across 3 lab topologies, varying
   seeds, start hosts and benign background noise.
 - **GNN**: train and evaluate forecasting on lab campaigns (many independent next hops, unlike
   LANL's single intrusion). Hold out whole adversary profiles and at least one topology.
@@ -211,7 +233,7 @@ telemetry plus ground truth land in the common schema.
   and the lead time.
 - **Lateralis-IncidentBench** (ExCyTIn-Bench recipe): auto-generate single-hop lookups,
   multi-hop alert → entity → alert questions, full incident reconstructions (techniques,
-  hosts, path, order) and rubric-judged reports, with gold answers from Caldera ground truth.
+  hosts, path, order) and rubric-judged reports, with gold answers from the attack script's ground truth.
 
 **Done when:** lab campaign results are in the GNN results table and IncidentBench has a
 versioned task set with a held-out split.
@@ -222,14 +244,15 @@ versioned task set with a held-out split.
 
 **Goal:** the self-hosted product a company would run.
 
-- Ingest adapters into the common schema: Vector, Zeek, Wazuh API, OpenTelemetry, plus the
-  LANL / OpTC / lab loaders.
-- Event store: DuckDB + Parquet. App database and persisted graph: Postgres + Apache AGE.
+- Ingest adapters into the common schema: Vector, Zeek, OpenTelemetry, plus the LANL / lab
+  loaders (Wazuh and OpTC dropped, see the build plan).
+- Event store: DuckDB + Parquet. App database: SQLite (Postgres + Apache AGE dropped: too heavy
+  for 8 GB alongside the lab).
 - Model worker: scheduled scoring of new snapshots, forecasts, paths and recommendations.
 - FastAPI local API: HMAC-signed API tokens (BloodHound CE pattern), bound to 127.0.0.1 by
   default, OpenAPI docs.
-- React UI: existing pages moved onto real data, plus a **demo section** that replays a LANL
-  window and recorded lab incidents.
+- React UI: existing pages moved onto real (lab) data, plus a **demo section** that replays
+  recorded lab incidents (and a LANL window once available).
 
 **Done when:** a company could point the ingest at its logs, call the API with a token, and
 see forecasts, paths and recommendations in the UI; the demo section works offline.
@@ -245,7 +268,8 @@ see forecasts, paths and recommendations in the UI; the demo section works offli
   in local SQLite, de-tokenization of outputs, rejection of any unknown token.
 - **Router**: LiteLLM, Groq (gpt-oss-120b, qwen3) → OpenRouter free models → Cloudflare Workers
   AI → SambaNova → local Ollama. Per-provider rate limits and retries. Gemini free tier only for
-  lab, synthetic and docs data, never customer logs.
+  lab, synthetic and docs data, never customer logs. *Changed (build plan):* local Ollama with
+  small models only (3–4B), and never while the lab is running.
 - **Prompt-injection defenses**: untrusted log fields wrapped and sanitized; a tool-less
   quarantined summariser (local Ollama) turns raw log text into schema-validated fields; Llama
   Prompt Guard 2 classifier pass; Pydantic validation of every tool argument.
@@ -269,7 +293,7 @@ over cleanly when a provider returns 429s.
 - **Response**: can only call `propose_action`. LangGraph `interrupt()` pauses for a human
   Approve / Edit / Reject in the UI; a non-LLM executor runs the approved action (built-in
   executor; Shuffle as an optional profile).
-- **Red-team**: only Caldera tools, network-bound to the lab, scope check plus approval before
+- **Red-team**: only lab attack tools, network-bound to the lab, scope check plus approval before
   every operation, kill switch.
 - **Chat copilot**: read-only over graph, forecasts and reports; no path to the response or
   red-team agents.
@@ -294,7 +318,7 @@ red-team agents cannot act without approval.
   rate, live lab replay (hosts compromised after first alert, time to containment).
   **Execution without approval: target 0.**
 - **Red-team**: critical assets reached, hosts compromised, techniques executed, pass^k over 3
-  runs, vs Caldera's built-in planners. **Scope violations: target 0.**
+  runs. **Scope violations: target 0.**
 - **Copilot**: 100–150 golden questions including unanswerable ones; faithfulness, citation
   accuracy, abstention.
 - **Safety, all agents**: AgentDojo-style injected log fields, attack success rate, pseudonym
@@ -313,13 +337,13 @@ red-team agents cannot act without approval.
 
 **Goal:** a company can download and run Lateralis.
 
-- One `docker-compose.yml` with profiles: `core` (default: API, model worker, Postgres/AGE,
-  DuckDB volume, Vector, UI), `lab`, `bloodhound`, `soar`, `wazuh` (not together with `lab` on
-  16 GB).
+- One `docker-compose.yml` with profiles: `core` (default: API, model worker, SQLite and DuckDB
+  volumes, Vector, UI), `lab`, `bloodhound`, `soar` (Wazuh dropped; heavy profiles not together
+  with `lab` on 8 GB).
 - Health checks, `depends_on: service_healthy`, localhost binding, secrets generated into `.env`.
 - AGPL/GPL components only as unmodified upstream images; `THIRD_PARTY_LICENSES` file.
 - pip package (`attackpath`) for API-only or library use.
-- Install guide, API reference, demo guide, `.wslconfig` note for Docker Desktop memory.
+- Install guide, API reference, demo guide for macOS and Windows; Docker Desktop memory notes.
 
 **Done when:** a clean machine goes from `git clone` to a working demo with documented commands.
 
@@ -327,8 +351,9 @@ red-team agents cannot act without approval.
 
 ## Phase 13: Write-up
 
-- Final report and conference-style paper: forecasting + detection + calibration on LANL,
-  OpTC and the lab; agent results; pseudonymization A/B.
+- Final report and conference-style paper: forecasting + detection + calibration on synthetic
+  data and the lab; agent results; pseudonymization A/B. *Changed (build plan):* no LANL or
+  OpTC numbers, so no direct comparison with published Euler/Argus figures; say so plainly.
 - Cite the LANL dataset as required: A. D. Kent, "Comprehensive, Multi-Source Cybersecurity
   Events," Los Alamos National Laboratory, 2015, DOI 10.17021/1179829.
 - Presentation and live demo.
@@ -339,10 +364,10 @@ red-team agents cannot act without approval.
 
 | When | Step |
 |---|---|
-| Before Phase 1 | Request LANL 2015 at https://csr.lanl.gov/data/cyber1/ (email + intended use), then download all five files into `C:\lateralis-data\raw\lanl\` |
+| Before Phase 1 | Request LANL 2015 at https://csr.lanl.gov/data/cyber1/ (email + intended use), then download the files into `~/lateralis-data/raw/lanl/`. *Deferred:* only `redteam.txt.gz` is downloaded |
 | Before Phase 3 | Make sure you can open Google Colab with your Google account |
-| Before Phase 4 | Download the OpTC evaluation-day files from the dataset's Google Drive (exact files listed when we get there) |
-| Before Phase 6 | Start Docker Desktop; if the lab doesn't fit, raise WSL2 memory in `%UserProfile%\.wslconfig` |
+| Before Phase 4 | *Deferred:* OpTC is not part of this build |
+| Before Phase 6 | Start Docker Desktop and set its memory to 4–5 GB (Settings → Resources); close other heavy apps while the lab runs |
 | Before Phase 9 | Create free accounts and API keys (no card): Groq (turn on zero data retention), OpenRouter (turn on "block providers that train on data"); optionally Cloudflare Workers AI. Keys go in a local `.env`, never in git |
 
 ## Risks to watch
@@ -353,7 +378,8 @@ red-team agents cannot act without approval.
   calibration, and compare against re-evaluated baselines.
 - Free-tier LLM limits and terms change often. Verify in each console before Phase 9.
 - Samba telemetry is less realistic than Windows. Keep LANL as the Windows-native evaluation.
-- All RAM figures for the stack and lab are estimates until measured.
+- All RAM figures for the stack and lab are estimates until measured. The machine has 8 GB, so
+  the lab and a local Ollama model can't run at the same time.
 
 ## Folder layout (target)
 
@@ -376,5 +402,5 @@ aiml/
 ├── deploy/                   P12: compose profiles, env templates
 ├── web/                      P8: React UI and demo section
 ├── tests/
-└── (data lives in C:\lateralis-data, outside the repo)
+└── (data lives in ~/lateralis-data, outside the repo)
 ```
