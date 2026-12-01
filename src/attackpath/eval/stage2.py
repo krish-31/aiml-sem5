@@ -190,7 +190,7 @@ def train_all(only: list[str] | None, seeds: list[int], slots: int) -> list[str]
         for s in seeds:
             if ckpt_path(v.name, s).exists():
                 continue
-            cmd = [sys.executable, "-W", "ignore", "-m", "attackpath.eval.stage2", "train-one", v.name, str(s)]
+            cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.stage2", "train-one", v.name, str(s)]
             jobs.append((cmd, v.cost, CKPT / "logs" / f"{v.name}_seed{s}.log"))
     jobs.sort(key=lambda j: -j[1])  # expensive (15-min) jobs first so they overlap the rest
     print(f"training: {len(jobs)} jobs to run", flush=True)
@@ -229,12 +229,12 @@ def evaluate_all(slots: int, force: bool = False) -> list[str]:
         for ds in v.datasets:
             if not force and (RESULTS / "runs" / ds / f"{v.name}.json").exists():
                 continue
-            cmd = [sys.executable, "-W", "ignore", "-m", "attackpath.eval.stage2", "eval-one", v.name, ds]
+            cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.stage2", "eval-one", v.name, ds]
             cost = 2 if (VARIANTS[v.from_variant or v.name].window < HOUR) else 1
             jobs.append((cmd, cost, CKPT / "logs" / f"eval_{v.name}_{ds}.log"))
     # heuristics + the original checkpoint, re-run so every JSON carries per-hop values
     for ds in MAIN:
-        cmd = [sys.executable, "-W", "ignore", "-m", "attackpath.eval.run", "--dataset", ds, "--model", "all"]
+        cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.run", "--dataset", ds, "--model", "all"]
         jobs.append((cmd, 1, CKPT / "logs" / f"eval_heuristics_{ds}.log"))
     print(f"evaluation: {len(jobs)} jobs", flush=True)
     return run_jobs(jobs, slots)

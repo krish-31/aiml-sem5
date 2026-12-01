@@ -6,6 +6,7 @@ import torch
 
 from attackpath.data.synthetic import SyntheticConfig, generate
 from attackpath.eval import metrics as M
+from attackpath.eval.harness import ALL_KEYS
 from attackpath.eval.protocol import SyntheticDataset
 from attackpath.graph.builder import build_from_tables, save_graphs, split_graphs
 from attackpath.models import train as T
@@ -132,3 +133,43 @@ def test_paired_bootstrap_by_hand():
     assert r["ci95"][0] < 0 < r["ci95"][1] or r["p"] > 0.05
     r = M.paired_bootstrap(a + 0.05, a, n_boot=2000)
     assert r["p"] < 0.01
+
+
+def _fake_run(name, mrr, rr, std=0.0, training=None, later=None):
+    metrics = {k: {"mean": 0.5, "std": std, "ci95": [0.4, 0.6]} for k in ALL_KEYS}
+    metrics["mrr"] = {"mean": mrr, "std": std, "ci95": [mrr - 0.1, mrr + 0.1]}
+    r = {"status": "ok", "dataset": "synthetic", "model": {"name": name}, "seeds": [0, 1], "bootstrap": 10,
+         "protocol": {"test_graphs": 2, "description": "fake"}, "metrics": metrics,
+         "counts": {"detection_items": 10, "attack_items": 2, "hops": len(rr), "later_hops": later or 0},
+         "per_hop": {"keys": [[0, i] for i in range(len(rr))], "rr": rr, "hits1": [float(x == 1) for x in rr]},
+         "seconds": 1.0, "peak_rss_mb": 100.0}
+    if training:
+        r["training"] = training
+    return r
+
+
+def test_report_stage2_sections(tmp_path):
+    import json as _json
+
+    from attackpath.eval.report import write_results_md
+
+    d = tmp_path / "runs" / "synthetic"
+    d.mkdir(parents=True)
+    tr = [{"seconds": 600, "epochs_run": 10, "peak_rss_mb": 650, "temperatures": {"hop": 1.1}}] * 2
+    runs = {
+        "frequency": _fake_run("frequency", 0.35, [1, 0.5, 0.2, 0.25] * 10),
+        "rule": _fake_run("rule", 0.39, [1, 0.5, 0.5, 0.25] * 10),  # best heuristic by MRR
+        "tgnn_retrained": _fake_run("tgnn_retrained", 0.45, [1, 1, 0.5, 0.25] * 10, std=0.01, training=tr, later=12),
+        "abl_no_gru": _fake_run("abl_no_gru", 0.40, [1, 0.5, 0.5, 0.25] * 10, std=0.02, training=tr),
+    }
+    for n, r in runs.items():
+        (d / f"{n}.json").write_text(_json.dumps(r))
+    (tmp_path / "analysis.md").write_text("The model beats the heuristics here.")
+    md = write_results_md(tmp_path).read_text()
+    assert "### What this shows" in md and "The model beats the heuristics here." in md
+    assert "### Main table: MRR (all candidates)" in md and "| tgnn_retrained | 0.450 ± 0.010 |" in md
+    paired = [l for l in md.splitlines() if l.startswith("| synthetic | rule | tgnn_retrained |")]
+    assert len(paired) == 1 and "+0.125" in paired[0]  # mean per-hop RR gain: (0.5 / 4)
+    assert "| no GRU (no memory across snapshots) |" in md
+    assert "| tgnn_retrained | 2 | 10.0 | 10.0 | 650 | 1.100 |" in md
+    assert "TGN and DyGLib baselines were not run" in md
