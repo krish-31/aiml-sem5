@@ -34,12 +34,20 @@ with download and setup steps, and [demo/simulation.html](demo/simulation.html) 
 simulation. The presenter script and controls are in [demo/PRESENTATION.md](demo/PRESENTATION.md).
 
 ## Real data: LANL
-Download `auth.txt.gz` and `redteam.txt.gz` from https://csr.lanl.gov/data/cyber1/ into `data/raw/lanl/`, then:
+Large data never goes in the repo. Set `LATERALIS_DATA` to a folder outside it (the loaders stop with an error if it is unset),
+then download `auth.txt.gz` and `redteam.txt.gz` from https://csr.lanl.gov/data/cyber1/ into `$LATERALIS_DATA/raw/lanl/`:
 ```bash
-.venv/bin/python -m attackpath.data.lanl --chains-only                                  # seconds: how many multi-hop red-team paths exist
-.venv/bin/python -m attackpath.data.lanl                                                # slice of the logs -> data/lanl
-.venv/bin/python -m attackpath.graph.builder --in data/lanl --out data/processed/lanl.pt  # hourly graphs
+export LATERALIS_DATA=~/lateralis-data                     # Windows: setx LATERALIS_DATA C:\lateralis-data
+.venv/bin/python -m attackpath.data.lanl --chains-only     # seconds: how many multi-hop red-team paths exist
+.venv/bin/python -m attackpath.data.lanl --dev-subset      # days 0-30: day Parquet + 60/30/15-min snapshots + stats
+.venv/bin/python -m attackpath.data.lanl                   # same, all 58 days
+.venv/bin/python -m attackpath.data.lanl --model-slice     # small extract for the current GNN
+.venv/bin/python -m attackpath.graph.builder --in $LATERALIS_DATA/processed/lanl_model_slice --out data/processed/lanl.pt
 ```
+The default filter is the Larroche fair protocol (remote LogOn events, machine accounts and failures kept); `--policy legacy`
+restores the Phase 0 filter (successful logons by human accounts). Red-team counts after every filter step, node counts,
+time span and peak RAM go to `results/data_stats_lanl.json`. Outputs: `$LATERALIS_DATA/processed/lanl/auth/day=NNN.parquet`
+(common event schema, `src/attackpath/data/schema.py`) and `$LATERALIS_DATA/snapshots/lanl/auth_{60,30,15}min.parquet`.
 
 See [DEMO.md](DEMO.md) for a walkthrough script and **[docs/Lateralis_Manual.pdf](docs/Lateralis_Manual.pdf)** for the full user manual, tech stack, dataset and next steps. The exported dataset is in [dataset/](dataset/).
 
@@ -47,7 +55,9 @@ See [DEMO.md](DEMO.md) for a walkthrough script and **[docs/Lateralis_Manual.pdf
 | Stage | File |
 |---|---|
 | Synthetic networks + attacks | `src/attackpath/data/synthetic.py` |
+| Common event schema (OCSF 3002/4001) | `src/attackpath/data/schema.py` |
 | LANL loader (real logs) | `src/attackpath/data/lanl.py` |
+| Snapshot aggregation (60/30/15 min) | `src/attackpath/data/aggregate.py` |
 | Hourly heterogeneous graphs | `src/attackpath/graph/builder.py` |
 | Temporal GNN (GAT + GRU) | `src/attackpath/models/tgnn.py` |
 | Training + calibration | `src/attackpath/models/train.py` |
