@@ -139,15 +139,16 @@ def _stage2_sections(all_runs: dict[str, dict[str, dict]], out_dir: Path) -> lis
             ("synthetic", "nll", "NLL"), ("synthetic", "ece", "ECE"),
             ("synthetic_shift", "mrr", "shift MRR"), ("synthetic_shift", "hits@1", "shift Hits@1"),
             ("synthetic_shift", "nll", "shift NLL")]
-    L += ["### Ablations (each retrained over seeds 0-4)", "",
+    L += ["### Ablations (each retrained per seed; 15-min snapshots on 3 seeds to fit the time budget)", "",
           "AP is not comparable across snapshot sizes: detection items are (edge, window) pairs, so a different",
           "window changes what is scored. Forecasting metrics are comparable (same attack hops).", "",
-          "| Variant | " + " | ".join(h for _, _, h in cols) + " |", "|---|" + "---|" * len(cols)]
+          "| Variant | seeds | " + " | ".join(h for _, _, h in cols) + " |", "|---|---|" + "---|" * len(cols)]
     for v in abl:
         if not any(v in all_runs.get(d, {}) for d in ("synthetic", "synthetic_shift")):
             continue
         cells = [_ms(all_runs.get(d, {}).get(v, {}).get("metrics", {}).get(k)) for d, k, _ in cols]
-        L.append(f"| {ABLATION_LABELS.get(v, v)} | " + " | ".join(cells) + " |")
+        r = all_runs.get("synthetic", {}).get(v) or all_runs.get("synthetic_shift", {}).get(v)
+        L.append(f"| {ABLATION_LABELS.get(v, v)} | {len(r['seeds'])} | " + " | ".join(cells) + " |")
     L.append("")
 
     # later-period calibration

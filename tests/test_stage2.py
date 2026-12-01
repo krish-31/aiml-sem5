@@ -170,6 +170,6 @@ def test_report_stage2_sections(tmp_path):
     assert "### Main table: MRR (all candidates)" in md and "| tgnn_retrained | 0.450 ± 0.010 |" in md
     paired = [l for l in md.splitlines() if l.startswith("| synthetic | rule | tgnn_retrained |")]
     assert len(paired) == 1 and "+0.125" in paired[0]  # mean per-hop RR gain: (0.5 / 4)
-    assert "| no GRU (no memory across snapshots) |" in md
+    assert "| no GRU (no memory across snapshots) | 2 |" in md
     assert "| tgnn_retrained | 2 | 10.0 | 10.0 | 650 | 1.100 |" in md
     assert "TGN and DyGLib baselines were not run" in md

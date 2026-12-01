@@ -9,7 +9,8 @@
 Training uses only the `synthetic` training networks (split_graphs seed 0); validation networks
 pick the best epoch and fit the temperatures. Every learned model gets the same budget: hidden 64,
 lr 1e-3, at most 12 epochs with patience 3, no hyperparameter search. CPU only (MPS measured
-slower for these small graphs), one thread per job, up to 4 jobs at once (15-min jobs count double).
+slower for these small graphs), one thread per job, up to 4 jobs at once. abl_snap15m uses seeds 0-2
+(about 4x the cost per run); everything else seeds 0-4.
 
 Checkpoints:  checkpoints/stage2/<variant>/seed<k>.pt   (+ .partial while training, for resume)
 Train logs:   checkpoints/stage2/logs/<variant>_seed<k>.log
@@ -56,14 +57,15 @@ class Variant:
     from_variant: str | None = None
     calibrated: bool = True
     group: str = "ablation"
+    seeds: tuple[int, ...] = tuple(SEEDS)
 
     @property
     def context(self) -> int:
         return 24 * HOUR // self.window  # always 24 hours of history
 
     @property
-    def cost(self) -> int:  # parallel slots
-        return 2 if self.window < HOUR else 1
+    def cost(self) -> int:  # parallel slots (15-min jobs measured ~0.65 GB to load: one slot is enough)
+        return 1
 
 
 MAIN = ("synthetic", "synthetic_shift", "synthetic_india")
@@ -76,7 +78,8 @@ VARIANTS = {
         Variant("abl_no_gru", kwargs={"use_gru": False}),
         Variant("abl_homogeneous", kwargs={"homogeneous": True}),
         Variant("abl_no_edge_feat", kwargs={"edge_features": False}),
-        Variant("abl_snap15m", window=900),
+        # 4x the windows, ~4x the cost per run: 3 seeds to keep Stage 2 near 3 hours (agreed trade-off)
+        Variant("abl_snap15m", window=900, seeds=(0, 1, 2)),
         Variant("abl_snap6h", window=6 * HOUR),
         Variant("abl_no_temp", train=False, from_variant="tgnn_retrained", calibrated=False),
     ]
@@ -187,12 +190,12 @@ def train_all(only: list[str] | None, seeds: list[int], slots: int) -> list[str]
     for v in VARIANTS.values():
         if not v.train or (only and v.name not in only):
             continue
-        for s in seeds:
+        for s in [x for x in seeds if x in v.seeds]:
             if ckpt_path(v.name, s).exists():
                 continue
             cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.stage2", "train-one", v.name, str(s)]
             jobs.append((cmd, v.cost, CKPT / "logs" / f"{v.name}_seed{s}.log"))
-    jobs.sort(key=lambda j: -j[1])  # expensive (15-min) jobs first so they overlap the rest
+    jobs.sort(key=lambda j: "abl_snap15m" not in j[2].stem)  # longest (15-min) jobs first so they overlap the rest
     print(f"training: {len(jobs)} jobs to run", flush=True)
     return run_jobs(jobs, slots)
 
@@ -215,12 +218,13 @@ def eval_one(variant: str, dataset: str, n_boot: int = 1000) -> None:
     keep = set(split.test_graphs)
     g = [x for x in g if x.graph_id in keep]
     gc.collect()
+    seeds = list(VARIANTS[src].seeds)
     model_for_seed = lambda s: TGNNModel(ckpt_path(src, s), calibrated=v.calibrated, name=variant)
-    res = evaluate(None, g, split, SEEDS, n_boot, model_for_seed=model_for_seed)
-    train_info = [json.loads(ckpt_path(src, s).with_suffix(".json").read_text()) for s in SEEDS]
-    describe = {**model_for_seed(0).describe(), "checkpoint": str(CKPT / src / "seed{0..4}.pt"),
+    res = evaluate(None, g, split, seeds, n_boot, model_for_seed=model_for_seed)
+    train_info = [json.loads(ckpt_path(src, s).with_suffix(".json").read_text()) for s in seeds]
+    describe = {**model_for_seed(seeds[0]).describe(), "checkpoint": str(CKPT / src / f"seed{{{seeds[0]}..{seeds[-1]}}}.pt"),
                 "retrained_per_seed": True, "group": v.group, "window": window}
-    write_run(dataset, variant, describe, res, split, SEEDS, n_boot, RESULTS, tic, extra={"training": train_info})
+    write_run(dataset, variant, describe, res, split, seeds, n_boot, RESULTS, tic, extra={"training": train_info})
 
 
 def evaluate_all(slots: int, force: bool = False) -> list[str]:
@@ -230,8 +234,7 @@ def evaluate_all(slots: int, force: bool = False) -> list[str]:
             if not force and (RESULTS / "runs" / ds / f"{v.name}.json").exists():
                 continue
             cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.stage2", "eval-one", v.name, ds]
-            cost = 2 if (VARIANTS[v.from_variant or v.name].window < HOUR) else 1
-            jobs.append((cmd, cost, CKPT / "logs" / f"eval_{v.name}_{ds}.log"))
+            jobs.append((cmd, 1, CKPT / "logs" / f"eval_{v.name}_{ds}.log"))
     # heuristics + the original checkpoint, re-run so every JSON carries per-hop values
     for ds in MAIN:
         cmd = [sys.executable, "-u", "-W", "ignore", "-m", "attackpath.eval.run", "--dataset", ds, "--model", "all"]
@@ -244,8 +247,8 @@ def status() -> None:
     for v in VARIANTS.values():
         if not v.train:
             continue
-        done = [s for s in SEEDS if ckpt_path(v.name, s).exists()]
-        part = [s for s in SEEDS if Path(str(ckpt_path(v.name, s)) + ".partial").exists()]
+        done = [s for s in v.seeds if ckpt_path(v.name, s).exists()]
+        part = [s for s in v.seeds if Path(str(ckpt_path(v.name, s)) + ".partial").exists()]
         secs = [json.loads(ckpt_path(v.name, s).with_suffix(".json").read_text())["seconds"] for s in done]
         avg = f", avg {sum(secs) / len(secs) / 60:.1f} min/run" if secs else ""
         print(f"{v.name:<18} done {done} in progress {part}{avg}")
