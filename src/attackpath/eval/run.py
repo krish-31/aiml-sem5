@@ -94,23 +94,30 @@ def run_single(dataset: str, model_name: str, seeds: list[int], n_boot: int, out
     g = [x for x in g if x.graph_id in keep]  # free the train/val networks: no model here trains
     model = get_model(model_name, checkpoint or DEFAULT_CHECKPOINT)
     res = evaluate(model, g, split, seeds, n_boot, verbose=verbose)
+    return write_run(dataset, model_name, model.describe(), res, split, seeds, n_boot, out_dir, tic)
+
+
+def write_run(dataset: str, name: str, describe: dict, res: dict, split, seeds: list[int], n_boot: int,
+              out_dir: Path, tic: float, extra: dict | None = None) -> dict:
+    """Write results/runs/<dataset>/<name>.json and its reliability PNG."""
     result = {
         "status": "ok",
         "dataset": dataset,
-        "model": model.describe(),
+        "model": describe,
         "seeds": seeds,
         "bootstrap": n_boot,
         "protocol": split.summary(),
         **res,
+        **(extra or {}),
         "seconds": round(time.time() - tic, 1),
         "peak_rss_mb": peak_rss_mb(),
         "git_commit": git_commit(),
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
-    d = out_dir / "runs" / dataset
+    d = Path(out_dir) / "runs" / dataset
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{model_name}.json").write_text(json.dumps(result, indent=2))
-    plot_reliability(res["reliability"], f"{model_name} on {dataset}", d / f"{model_name}_reliability.png")
+    (d / f"{name}.json").write_text(json.dumps(result, indent=2))
+    plot_reliability(res["reliability"], f"{name} on {dataset}", d / f"{name}_reliability.png")
     return result
 
 
@@ -136,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--checkpoint", default=None, help="override the GNN checkpoint")
     p.add_argument("--in-process", action="store_true", help="run models in this process (RAM is then shared)")
     p.add_argument("--table", action="store_true", help="only rebuild RESULTS.md")
+    p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)  # spawned by a parent run
     a = p.parse_args(argv)
     out = Path(a.out)
 
@@ -162,20 +170,27 @@ def main(argv: list[str] | None = None) -> int:
 
     failed = []
     for m in models:
+        if a.child:  # the parent already printed the progress line and rebuilds RESULTS.md once
+            run_single(a.dataset, m, seeds, a.bootstrap, out, a.graphs, a.checkpoint, verbose=False)
+            return 0
         print(f"[{a.dataset}] {m} ...", flush=True)
         if a.in_process or len(models) == 1:
             r = run_single(a.dataset, m, seeds, a.bootstrap, out, a.graphs, a.checkpoint)
             print(f"  done in {r['seconds']}s, peak {r['peak_rss_mb']} MB")
             continue
-        cmd = [sys.executable, "-m", "attackpath.eval.run", "--dataset", a.dataset, "--model", m,
+        cmd = [sys.executable, "-m", "attackpath.eval.run", "--dataset", a.dataset, "--model", m, "--child",
                "--seeds", str(a.seeds), "--bootstrap", str(a.bootstrap), "--out", str(out)]
         if a.graphs:
             cmd += ["--graphs", a.graphs]
         if a.checkpoint:
             cmd += ["--checkpoint", a.checkpoint]
+        t0 = time.time()
         rc = subprocess.run(cmd).returncode
         if rc != 0:
             failed.append(m)
+        else:
+            r = json.loads((out / "runs" / a.dataset / f"{m}.json").read_text())
+            print(f"  done in {time.time() - t0:.1f}s (child process), peak {r['peak_rss_mb']} MB", flush=True)
     path = write_results_md(out)
     print(f"wrote {path}")
     if failed:
