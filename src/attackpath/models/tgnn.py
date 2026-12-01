@@ -91,10 +91,16 @@ class TemporalGNN(nn.Module):
         dropout: float = 0.2,
         use_gru: bool = True,
         use_pair: bool = True,
+        homogeneous: bool = False,
+        edge_features: bool = True,
     ):
         super().__init__()
-        self.config = dict(hidden=hidden, heads=heads, layers=layers, dropout=dropout, use_gru=use_gru, use_pair=use_pair)
+        self.config = dict(hidden=hidden, heads=heads, layers=layers, dropout=dropout, use_gru=use_gru, use_pair=use_pair,
+                           homogeneous=homogeneous, edge_features=edge_features)
         self.use_gru, self.use_pair, self.dropout = use_gru, use_pair, dropout
+        # ablations: computer-only graph (user layer dropped); edge weights replaced by a constant 1.0
+        self.homogeneous, self.edge_features = homogeneous, edge_features
+        edge_types = (C2C, C2C_REV) if homogeneous else (C2C, C2C_REV, U2C, U2C_REV)
         self.lin = nn.ModuleDict(
             {"computer": nn.Linear(len(COMPUTER_FEATURES), hidden), "user": nn.Linear(len(USER_FEATURES), hidden)}
         )
@@ -102,7 +108,7 @@ class TemporalGNN(nn.Module):
             HeteroConv(
                 {
                     et: GATConv((hidden, hidden), hidden // heads, heads=heads, edge_dim=1, add_self_loops=False)
-                    for et in (C2C, C2C_REV, U2C, U2C_REV)
+                    for et in edge_types
                 },
                 aggr="sum",
             )
@@ -122,9 +128,13 @@ class TemporalGNN(nn.Module):
         return {"computer": torch.zeros(g.num_computers, self.hidden), "user": torch.zeros(g.num_users, self.hidden)}
 
     def encode(self, snap) -> dict[str, torch.Tensor]:
-        x = {k: F.relu(self.lin[k](snap[k].x)) for k in ("computer", "user")}
+        kinds = ("computer",) if self.homogeneous else ("computer", "user")
+        x = {k: F.relu(self.lin[k](snap[k].x)) for k in kinds}
+        types = (C2C, C2C_REV) if self.homogeneous else (C2C, C2C_REV, U2C, U2C_REV)
+        ei = {et: snap[et].edge_index for et in types}
+        ea = {et: snap[et].edge_attr if self.edge_features else torch.ones_like(snap[et].edge_attr) for et in types}
         for conv, norm in zip(self.convs, self.norms):
-            out = conv(x, snap.edge_index_dict, edge_attr_dict=snap.edge_attr_dict)
+            out = conv(x, ei, edge_attr_dict=ea)
             x = {k: norm[k](x[k] + F.elu(out[k])) for k in x}  # residual keeps quiet nodes' own info
             x = {k: F.dropout(v, self.dropout, self.training) for k, v in x.items()}
         return x
@@ -166,13 +176,26 @@ def run_until(model: TemporalGNN, g: TemporalGraph, start: int, end: int):
     return state["computer"], hist.pair_features()
 
 
+ARCH = "tgnn"
+
+
+def model_class(arch: str):
+    """Model class for a checkpoint's `arch` ("tgnn" for checkpoints saved before it was recorded)."""
+    if arch == ARCH:
+        return TemporalGNN
+    from attackpath.models import baselines  # learned baselines (Stage 2); imported lazily
+
+    return baselines.ARCHS[arch]
+
+
 def save_model(model: TemporalGNN, path, **extra) -> None:
-    torch.save({"config": model.config, "state_dict": model.state_dict(), **extra}, path)
+    arch = getattr(model, "ARCH", ARCH)
+    torch.save({"arch": arch, "config": model.config, "state_dict": model.state_dict(), **extra}, path)
 
 
 def load_model(path) -> tuple[TemporalGNN, dict]:
     ckpt = torch.load(path, weights_only=True)
-    model = TemporalGNN(**ckpt["config"])
+    model = model_class(ckpt.get("arch", ARCH))(**ckpt["config"])
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
     return model, ckpt

@@ -25,7 +25,7 @@ import torch.nn.functional as F
 
 from attackpath.eval.metrics import fit_hop_temperature, fit_link_temperature, hop_metrics, link_metrics
 from attackpath.graph.builder import TemporalGraph, load_graphs, negative_sample, split_graphs
-from attackpath.models.tgnn import History, TemporalGNN, save_model
+from attackpath.models.tgnn import History, TemporalGNN, model_class, save_model
 
 
 def hop_examples(g: TemporalGraph) -> dict[int, list[tuple[int, int, list[int]]]]:
@@ -84,7 +84,7 @@ def predict(model: TemporalGNN, graphs: list[TemporalGraph], context: int, seed:
 
 
 def train(
-    graphs_path: str,
+    graphs_path: str | None,
     out: str,
     epochs: int = 30,
     patience: int = 5,
@@ -94,20 +94,49 @@ def train(
     seed: int = 0,
     model_kwargs: dict | None = None,
     verbose: bool = True,
+    arch: str = "tgnn",
+    graphs: list[TemporalGraph] | None = None,
+    resume: bool = False,
+    extra: dict | None = None,
+    train_val: tuple[list[TemporalGraph], list[TemporalGraph]] | None = None,
 ) -> dict:
+    """Train, fit temperatures on the validation networks and save to `out`.
+
+    resume=True keeps `<out>.partial` after every epoch (model, optimiser, RNG and early-stopping
+    state) and continues from it if present, so an interrupted run picks up where it stopped.
+    """
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
-    graphs = load_graphs(graphs_path)
-    tr, va, te = split_graphs(graphs, seed=0)
-    model = TemporalGNN(**(model_kwargs or {}))
+    if train_val is not None:  # already split (lets callers free the test networks first)
+        (tr, va), te = train_val, []
+    else:
+        graphs = graphs if graphs is not None else load_graphs(graphs_path)
+        tr, va, te = split_graphs(graphs, seed=0)
+    model = model_class(arch)(**(model_kwargs or {}))
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     gen = torch.Generator().manual_seed(seed)
     best, best_state, bad, history = float("inf"), None, 0, []
     say = print if verbose else (lambda *a, **k: None)
+    partial = Path(str(out) + ".partial")
+    start_epoch = 1
+    if resume and partial.exists():
+        ck = torch.load(partial, weights_only=False)
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        best, best_state, bad, history = ck["best"], ck["best_state"], ck["bad"], ck["history"]
+        gen.set_state(ck["gen"])
+        torch.set_rng_state(ck["torch_rng"])
+        random.setstate(ck["py_rng"])
+        np.random.set_state(ck["np_rng"])
+        start_epoch = ck["epoch"] + 1
+        say(f"resuming from epoch {start_epoch} ({partial})")
     say(f"train/val/test networks: {len(tr)}/{len(va)}/{len(te)} | params: {sum(p.numel() for p in model.parameters()):,}")
 
-    for epoch in range(1, epochs + 1):
+    stopped = bad >= patience
+    for epoch in range(start_epoch, epochs + 1):
+        if stopped:
+            break
         model.train()
         t0 = time.time()
         order = list(range(len(tr)))
@@ -151,7 +180,13 @@ def train(
             bad += 1
             if bad >= patience:
                 say(f"early stop (no improvement for {patience} epochs)")
-                break
+                stopped = True
+        if resume:
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"epoch": epoch, "model": model.state_dict(), "opt": opt.state_dict(), "best": best,
+                        "best_state": best_state, "bad": bad, "history": history, "gen": gen.get_state(),
+                        "torch_rng": torch.get_rng_state(), "py_rng": random.getstate(),
+                        "np_rng": np.random.get_state()}, partial)
 
     model.load_state_dict(best_state)
     vl, vy, vh, vt = predict(model, va, context)
@@ -159,7 +194,9 @@ def train(
     say(f"calibration temperatures: link {temps['link']:.2f}, hop {temps['hop']:.2f}")
 
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    save_model(model, out, temperatures=temps, context=context, history=history)
+    save_model(model, out, temperatures=temps, context=context, history=history, seed=seed, **(extra or {}))
+    if partial.exists():
+        partial.unlink()
     say(f"saved -> {out}")
     return {"temperatures": temps, "history": history}
 
