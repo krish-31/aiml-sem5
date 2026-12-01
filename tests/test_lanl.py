@@ -54,7 +54,7 @@ def test_reconstruct_chains():
 
 def test_load_filters_labels_and_rebases(lanl_files, tmp_path):
     auth, rt = lanl_files
-    cfg = LanlConfig(auth=str(auth), redteam=str(rt), out=str(tmp_path / "out"),
+    cfg = LanlConfig(auth=str(auth), redteam=str(rt), out=str(tmp_path / "out"), policy="legacy",
                      warmup_days=1, tail_days=1, max_computers=6, n_critical=1, block_mb=1)
     events, nodes, chains, stats = load(cfg, verbose=False)
 
@@ -85,3 +85,13 @@ def test_load_filters_labels_and_rebases(lanl_files, tmp_path):
 def test_read_redteam_sorted(lanl_files):
     _, rt = lanl_files
     assert read_redteam(rt)["time"].is_monotonic_increasing
+
+
+def test_model_slice_default_policy_keeps_machine_accounts(lanl_files, tmp_path):
+    auth, rt = lanl_files
+    cfg = LanlConfig(auth=str(auth), redteam=str(rt), out=str(tmp_path / "out"),
+                     warmup_days=1, tail_days=1, max_computers=6, n_critical=1, block_mb=1)
+    assert cfg.policy == "larroche"
+    events, *_ = load(cfg, verbose=False)
+    assert events["user"].astype(str).str.contains(r"\$").any()
+    assert (events["src"].astype(str) != events["dst"].astype(str)).all()  # remote only
