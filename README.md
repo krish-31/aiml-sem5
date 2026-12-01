@@ -33,12 +33,21 @@ uv pip install --python .venv/bin/python -e ".[dev,ml,app]"
 with download and setup steps, and [demo/simulation.html](demo/simulation.html) for the attack
 simulation. The presenter script and controls are in [demo/PRESENTATION.md](demo/PRESENTATION.md).
 
+## Real data: LANL
+Download `auth.txt.gz` and `redteam.txt.gz` from https://csr.lanl.gov/data/cyber1/ into `data/raw/lanl/`, then:
+```bash
+.venv/bin/python -m attackpath.data.lanl --chains-only                                  # seconds: how many multi-hop red-team paths exist
+.venv/bin/python -m attackpath.data.lanl                                                # slice of the logs -> data/lanl
+.venv/bin/python -m attackpath.graph.builder --in data/lanl --out data/processed/lanl.pt  # hourly graphs
+```
+
 See [DEMO.md](DEMO.md) for a walkthrough script and **[docs/Lateralis_Manual.pdf](docs/Lateralis_Manual.pdf)** for the full user manual, tech stack, dataset and next steps. The exported dataset is in [dataset/](dataset/).
 
 ## Code map
 | Stage | File |
 |---|---|
 | Synthetic networks + attacks | `src/attackpath/data/synthetic.py` |
+| LANL loader (real logs) | `src/attackpath/data/lanl.py` |
 | Hourly heterogeneous graphs | `src/attackpath/graph/builder.py` |
 | Temporal GNN (GAT + GRU) | `src/attackpath/models/tgnn.py` |
 | Training + calibration | `src/attackpath/models/train.py` |
