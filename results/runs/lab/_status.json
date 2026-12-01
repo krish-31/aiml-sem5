@@ -1,0 +1,21 @@
+{
+  "status": "data not available",
+  "dataset": "lab",
+  "reason": "data not available: lab telemetry is produced in Stages 4-5 (docs/BUILD_PLAN.md)",
+  "models_requested": [
+    "random",
+    "edgebank_inf",
+    "edgebank_tw",
+    "recency",
+    "frequency",
+    "degree",
+    "historical_destination",
+    "rule",
+    "tgnn",
+    "tgnn_uncalibrated"
+  ],
+  "config": {
+    "split": "whole campaign profiles and one topology held out (Stage 5)"
+  },
+  "generated_at": "2026-12-01T22:50:32+0530"
+}

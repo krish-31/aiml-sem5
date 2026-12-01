@@ -1,0 +1,25 @@
+{
+  "status": "data not available",
+  "dataset": "lanl",
+  "reason": "data not available: only redteam.txt.gz is downloaded (749 events, days 1-29); auth.txt.gz is needed (see docs/BUILD_PLAN.md)",
+  "models_requested": [
+    "random",
+    "edgebank_inf",
+    "edgebank_tw",
+    "recency",
+    "frequency",
+    "degree",
+    "historical_destination",
+    "rule",
+    "tgnn",
+    "tgnn_uncalibrated"
+  ],
+  "config": {
+    "split": "time",
+    "train_hours": 41,
+    "test": "rest of the 58 days, including benign days 31-58",
+    "val": "last 5% of training snapshots + 5% masked edges",
+    "policy": "larroche"
+  },
+  "generated_at": "2026-12-01T22:50:29+0530"
+}
